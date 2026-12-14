@@ -1,0 +1,142 @@
+WITH base AS (
+
+  SELECT
+    DATE(_PARTITIONTIME) AS date,
+    DocumentIdentifier AS url,
+    SourceCommonName AS source,
+
+    V2Themes AS themes,
+    V2Locations AS locations,
+    AllNames AS all_names,
+    V2Tone AS tone,
+
+    REGEXP_EXTRACT(
+      Extras,
+      r'<PAGE_TITLE>(.*?)</PAGE_TITLE>'
+    ) AS headline
+
+  FROM `gdelt-bq.gdeltv2.gkg_partitioned`
+
+  WHERE
+    _PARTITIONTIME >= TIMESTAMP("2022-02-01")
+    AND _PARTITIONTIME < TIMESTAMP("2024-03-02")
+
+    AND LOWER(SourceCommonName) IN (
+      'irishtimes.com',
+      'irishexaminer.com',
+      'independent.ie',
+      'irishmirror.ie',
+      'thesun.ie',
+      'businesspost.ie',
+      'irishstar.com'
+    )
+),
+
+signals AS (
+
+  SELECT
+    *,
+
+    -- UKRAINE
+    REGEXP_CONTAINS(
+      LOWER(CONCAT(
+        COALESCE(headline, ''), ' ',
+        COALESCE(all_names, ''), ' ',
+        COALESCE(themes, ''), ' ',
+        COALESCE(locations, '')
+      )),
+      r'\bukraine\b|\bukrainian\b|kyiv|kiev|mariupol|kharkiv|odesa|odessa|lviv|donbas|zaporizhzhia'
+    ) AS ukraine_signal,
+
+    REGEXP_CONTAINS(
+      locations,
+      r'#UP#'
+    ) AS ukraine_location,
+
+    -- MIGRATION / ASYLUM
+    REGEXP_CONTAINS(
+      LOWER(CONCAT(
+        COALESCE(headline, ''), ' ',
+        COALESCE(all_names, ''), ' ',
+        COALESCE(themes, '')
+      )),
+      r'refugee|refugees|asylum|asylum seeker|'
+      r'asylum seekers|migrant|migrants|migration|'
+      r'immigration|immigrant|immigrants|'
+      r'displacement|displaced|resettlement|'
+      r'deportation|deport|evacuat|'
+      r'temporary protection|direct provision|'
+      r'family reunification|refugee camp|'
+      r'accommodation|host famil'
+    ) AS migration_signal,
+
+    -- IRISH RECEPTION / ACCOMMODATION CONTEXT
+    REGEXP_CONTAINS(
+      LOWER(CONCAT(
+        COALESCE(headline, ''), ' ',
+        COALESCE(all_names, ''), ' ',
+        COALESCE(themes, ''), ' ',
+        COALESCE(locations, '')
+      )),
+      r'east wall|citywest|city west|'
+      r'ipas|international protection accommodation service|'
+      r'international protection office|'
+      r'transit hub|'
+      r'emergency accommodation|'
+      r'emergency shelter|'
+      r'direct provision|'
+      r'accommodation centre|'
+      r'reception centre|'
+      r'refugee accommodation|'
+      r'asylum accommodation'
+    ) AS ireland_reception_signal
+
+  FROM base
+)
+
+SELECT
+  date,
+  source,
+  url,
+  headline,
+  tone,
+  themes,
+  locations,
+  all_names,
+
+  ukraine_signal,
+  ukraine_location,
+  migration_signal,
+  ireland_reception_signal,
+
+  CASE
+    WHEN ukraine_signal AND migration_signal
+      THEN 'Ukraine + migration'
+
+    WHEN ukraine_signal AND ireland_reception_signal
+      THEN 'Ukraine + Irish reception/accommodation'
+
+    WHEN ireland_reception_signal AND migration_signal
+      THEN 'Irish migration/accommodation'
+
+    WHEN ukraine_signal
+      THEN 'Ukraine'
+
+    ELSE 'Other'
+  END AS coverage_type
+
+FROM signals
+
+WHERE
+  (
+    (ukraine_signal AND migration_signal)
+    OR
+    (ukraine_signal AND ireland_reception_signal)
+    OR
+    (ireland_reception_signal AND migration_signal)
+  )
+
+  AND headline IS NOT NULL
+  AND TRIM(headline) != ''
+
+ORDER BY date, source;
